@@ -1,36 +1,61 @@
 import SwiftUI
 import ZopediaKit
 
-struct ChatHistoryView: View {
+/// The slide-out chat history pane. Selecting a thread or starting a new chat
+/// closes the drawer through `onClose`.
+struct ChatHistoryDrawer: View {
     @Environment(\.scenePhase) private var scenePhase
 
     let store: ChatStore
-    let onOpen: () -> Void
+    let onClose: () -> Void
 
     @State private var renameTarget: ChatThread?
     @State private var renameText = ""
 
     var body: some View {
-        NavigationStack {
+        VStack(spacing: 0) {
+            HStack(spacing: 12) {
+                Text("Chats")
+                    .font(.title3.weight(.semibold))
+                    .foregroundStyle(ZTheme.foreground)
+                Spacer(minLength: 0)
+                Button(action: onClose) {
+                    Image(systemName: "xmark")
+                        .font(.body.weight(.semibold))
+                        .foregroundStyle(ZTheme.mutedForeground)
+                        .frame(width: 36, height: 36)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Close chats")
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, 8)
+            .padding(.bottom, 4)
+
             List {
                 if let errorMessage = store.errorMessage {
                     Section {
                         Text(errorMessage)
                             .font(.callout)
                             .foregroundStyle(ZTheme.destructive)
-                            .listRowBackground(ZTheme.background)
+                            .listRowBackground(Color.clear)
                     }
                 }
 
                 ForEach(store.threads) { thread in
                     Button {
                         store.open(thread)
-                        onOpen()
+                        onClose()
                     } label: {
                         ChatThreadRow(thread: thread)
                     }
                     .buttonStyle(.plain)
-                    .listRowBackground(ZTheme.background)
+                    .listRowBackground(
+                        thread.id == store.activeThread.id
+                            ? ZTheme.muted
+                            : Color.clear
+                    )
                     .swipeActions(edge: .leading) {
                         Button {
                             beginRename(thread)
@@ -57,39 +82,39 @@ struct ChatHistoryView: View {
             }
             .listStyle(.plain)
             .scrollContentBackground(.hidden)
-            .background(ZTheme.background)
-            .navigationTitle("History")
             .overlay { emptyOverlay }
             .refreshable { await store.load(forceRefresh: true) }
-            .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button {
-                        store.startNewChat()
-                        onOpen()
-                    } label: {
-                        HStack(spacing: 4) {
-                            Image(systemName: "square.and.pencil")
-                            Text("New chat")
-                        }
-                        .font(.subheadline.weight(.medium))
-                        .contentShape(Rectangle())
-                    }
-                    .accessibilityLabel("New chat")
-                }
+
+            Divider()
+                .overlay(ZTheme.border)
+
+            Button {
+                store.startNewChat()
+                onClose()
+            } label: {
+                Label("New Chat", systemImage: "square.and.pencil")
+                    .font(.body.weight(.medium))
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 12)
             }
-            .alert("Rename chat", isPresented: renameAlertBinding) {
-                TextField("Title", text: $renameText)
-                Button("Cancel", role: .cancel) {}
-                Button("Save") {
-                    if let thread = renameTarget {
-                        Task { await store.rename(thread, to: renameText) }
-                    }
-                }
-            }
+            .buttonStyle(.borderedProminent)
+            .tint(ZTheme.primary)
+            .padding(12)
         }
+        .frame(maxHeight: .infinity)
+        .background(ZTheme.sidebar)
         .onChange(of: scenePhase) { _, phase in
             if phase == .active {
                 Task { await store.load(forceRefresh: true) }
+            }
+        }
+        .alert("Rename chat", isPresented: renameAlertBinding) {
+            TextField("Title", text: $renameText)
+            Button("Cancel", role: .cancel) {}
+            Button("Save") {
+                if let thread = renameTarget {
+                    Task { await store.rename(thread, to: renameText) }
+                }
             }
         }
     }
@@ -101,7 +126,7 @@ struct ChatHistoryView: View {
         } else if store.threads.isEmpty && store.errorMessage == nil {
             ContentUnavailableView(
                 "No chats yet",
-                systemImage: "clock.arrow.circlepath",
+                systemImage: "bubble.left.and.bubble.right",
                 description: Text("Start a chat and it will appear here.")
             )
         }
