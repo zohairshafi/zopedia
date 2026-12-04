@@ -11,6 +11,7 @@ import jwt
 
 from .storage import (
     API_KEY_PREFIX,
+    extend_refresh_token,
     get_jwt_secret,
     get_user_and_secret,
     load_jwt_secret,
@@ -21,7 +22,8 @@ from .storage import (
 
 ALGORITHM = "HS256"
 ACCESS_TOKEN_EXPIRE_MINUTES = 60
-REFRESH_TOKEN_EXPIRE_DAYS = 7
+# Refreshing slides this window forward, so an active session stays valid.
+REFRESH_TOKEN_EXPIRE_DAYS = 30
 
 security = HTTPBearer()  # Reads Authorization: Bearer <token>
 
@@ -121,6 +123,12 @@ def refresh_access_token(
     if verified is None:
         return None, None, False
     username, is_desktop = verified
+    # Slide the expiry forward on every successful refresh so a session that
+    # is used at least once per window never expires.
+    extend_refresh_token(
+        refresh_token,
+        (datetime.now(timezone.utc) + timedelta(days = REFRESH_TOKEN_EXPIRE_DAYS)).isoformat(),
+    )
     return (
         create_access_token(subject = username, desktop = is_desktop),
         username,

@@ -65,7 +65,7 @@ final class AppEnvironment {
 
         configure(serverURL: url)
         do {
-            let restored = try await auth?.restore() ?? false
+            let restored = try await restoreSession()
             guard restored else {
                 phase = .connect
                 return
@@ -196,6 +196,17 @@ final class AppEnvironment {
         subject = nil
         errorMessage = nil
         phase = .connect
+    }
+
+    /// One retry for a transient Keychain failure (for example, the device
+    /// locking at launch) so it is not mistaken for a signed-out session.
+    private func restoreSession() async throws -> Bool {
+        do {
+            return try await auth?.restore() ?? false
+        } catch {
+            try? await Task.sleep(nanoseconds: 300_000_000)
+            return try await auth?.restore() ?? false
+        }
     }
 
     private func resolveSubject(fallback: String? = nil) async throws {

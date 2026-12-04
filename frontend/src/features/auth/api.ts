@@ -88,7 +88,11 @@ export async function refreshSession(): Promise<boolean> {
     });
 
     if (!response.ok) {
-      clearAuthTokens();
+      // Only a rejected refresh token means the session is gone. A 5xx
+      // during a restart or a gateway error must not log the user out.
+      if (response.status === 401 || response.status === 403) {
+        clearAuthTokens();
+      }
       return false;
     }
 
@@ -140,8 +144,13 @@ export async function authFetch(
     if (isTauri) {
       return (await retryWithTauriAutoAuth(resolvedInput, init)) ?? response;
     }
-    clearAuthTokens();
-    void redirectToAuth();
+    // A refresh that failed for a transient reason keeps the refresh token.
+    // Preserve the session and let a later request retry instead of
+    // bouncing the user to the login screen.
+    if (!getRefreshToken()) {
+      clearAuthTokens();
+      void redirectToAuth();
+    }
     return response;
   }
 

@@ -629,6 +629,20 @@ def save_refresh_token(
         conn.close()
 
 
+def extend_refresh_token(token: str, expires_at: str) -> None:
+    """Move a refresh token's expiry forward after a successful refresh."""
+    token_hash = _hash_token(token)
+    conn = get_connection()
+    try:
+        conn.execute(
+            "UPDATE refresh_tokens SET expires_at = ? WHERE token_hash = ?",
+            (expires_at, token_hash),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
 def verify_refresh_token(token: str) -> Optional[Tuple[str, bool]]:
     """
     Verify a refresh token and return the username plus desktop marker.

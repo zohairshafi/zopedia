@@ -89,7 +89,10 @@ export function clearClientAuthLoading(): void {
 async function hasActiveSession(): Promise<boolean> {
   if (hasAuthToken()) return true;
   if (!hasRefreshToken()) return false;
-  return refreshSession();
+  const refreshed = await refreshSession();
+  // A rejected token is cleared by refreshSession; a transient failure keeps
+  // it, so the session is still potentially valid.
+  return refreshed || hasRefreshToken();
 }
 
 interface AuthStatus {
@@ -163,10 +166,16 @@ export async function requireAuth(): Promise<void> {
         const refreshed = await refreshSession();
         _startupLog(`requireAuth: refresh result=${refreshed}`);
         if (refreshed) return;
+        if (hasRefreshToken()) {
+          // Transient refresh failure (network/server restart): keep the
+          // session; authFetch will retry on the next request.
+          _startupLog("requireAuth: transient refresh failure → keep session");
+          return;
+        }
       } catch { /* refreshSession handles its own errors */ }
     }
 
-    // No tokens at all, or refresh failed — redirect to the connect page.
+    // No tokens at all, or the refresh token was rejected — connect page.
     _startupLog("requireAuth: no tokens → redirect /connect");
     setClientAuthLoading(false);
     logout();
