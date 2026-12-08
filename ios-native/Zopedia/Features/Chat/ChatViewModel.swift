@@ -201,6 +201,13 @@ final class ChatViewModel {
             firstUserText = typed.isEmpty ? (attachmentName ?? "Attachment") : typed
         }
 
+        // Persist the prompt before the answer arrives. If the user navigates
+        // away mid-generation, the recovered view and drawer still have the
+        // conversation; the server's answer is merged back into it later.
+        let pendingThread = snapshot(messageCount: allMessages.count)
+        await app.cache?.saveThread(pendingThread, messages: allMessages)
+        onThreadUpdated?(pendingThread)
+
         if savesHistory {
             do {
                 _ = try await chat.appendMessages(
