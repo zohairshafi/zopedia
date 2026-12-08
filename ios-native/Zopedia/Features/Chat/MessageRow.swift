@@ -191,11 +191,11 @@ struct MessageRow: View {
                 .font(.body)
                 .foregroundStyle(ZTheme.foreground)
                 .fixedSize(horizontal: false, vertical: true)
+                .textSelection(.enabled)
                 .frame(maxWidth: .infinity, alignment: .leading)
         } else {
-            // Do not enable text selection here: SwiftUI ignores the openURL
-            // action for links inside selectable Text, which breaks wiki links.
             ZMarkdown(text: text)
+                .textSelection(.enabled)
                 .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
