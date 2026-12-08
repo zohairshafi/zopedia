@@ -327,6 +327,7 @@ struct ChatDetailView: View {
                 .frame(maxWidth: .infinity)
             }
             .scrollDismissesKeyboard(.interactively)
+            .refreshable { await model.reloadFromServer() }
             .onReceive(NotificationCenter.default.publisher(for: .chatScrollToBottom)) { _ in
                 isFollowing = true
                 withAnimation(.easeOut(duration: 0.2)) {

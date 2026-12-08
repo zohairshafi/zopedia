@@ -494,6 +494,19 @@ final class ChatViewModel {
         guard assembler.hasContent, let assistantMessageID else {
             liveMessage = nil
             rebuildVisiblePath()
+
+            // An empty SSE can happen when the client's stream detached while
+            // the server kept generating. Check the server before declaring
+            // the answer empty.
+            if let chat = app.chat {
+                if await resumePendingGeneration(chat) { return }
+                await refreshQuietly(chat)
+                if messages.last?.role == .assistant {
+                    errorMessage = nil
+                    return
+                }
+            }
+
             errorMessage = "The model returned an empty response."
             return
         }
@@ -820,6 +833,9 @@ final class ChatViewModel {
             rebuildVisiblePath()
             applyServerTitle(response.thread.title)
             await app.cache?.saveThread(response.thread, messages: allMessages)
+            if messages.last?.role == .assistant {
+                errorMessage = nil
+            }
         } catch {
             // Offline or transient failure: keep the cached view.
         }
