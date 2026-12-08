@@ -52,6 +52,15 @@ struct ChatDetailView: View {
             model = created
             await created.load()
         }
+        .onAppear {
+            guard let model else { return }
+            Task { await model.recover() }
+        }
+        .onDisappear {
+            // Navigating away cancels only the local stream; the server keeps
+            // generating and the poll on return picks the answer up.
+            model?.prepareForBackground()
+        }
         .onChange(of: scenePhase) { _, phase in
             guard let model else { return }
             switch phase {
@@ -286,6 +295,14 @@ struct ChatDetailView: View {
                         .id(message.id)
                     }
 
+                    if model.isWaitingForServer {
+                        Text("Response is being computed…")
+                            .font(.body)
+                            .foregroundStyle(ZTheme.mutedForeground)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .id("pending-response")
+                    }
+
                     Color.clear
                         .frame(height: 1)
                         .id("bottom")
@@ -304,6 +321,13 @@ struct ChatDetailView: View {
             }
             .scrollDismissesKeyboard(.interactively)
             .onReceive(NotificationCenter.default.publisher(for: .chatScrollToBottom)) { _ in
+                isFollowing = true
+                withAnimation(.easeOut(duration: 0.2)) {
+                    proxy.scrollTo("bottom", anchor: .bottom)
+                }
+            }
+            .onChange(of: model.isWaitingForServer) { _, waiting in
+                guard waiting else { return }
                 isFollowing = true
                 withAnimation(.easeOut(duration: 0.2)) {
                     proxy.scrollTo("bottom", anchor: .bottom)

@@ -25,6 +25,9 @@ final class ChatViewModel {
     private(set) var toolStatusSince: Date?
     private(set) var isStreaming = false
     private(set) var isCompacting = false
+    /// The server is still generating this thread's answer after the client
+    /// lost the stream; the UI shows a placeholder while polling.
+    private(set) var isWaitingForServer = false
     private(set) var isLoading = true
     private(set) var errorMessage: String?
     private(set) var title: String
@@ -33,7 +36,9 @@ final class ChatViewModel {
     var draft = ""
 
     var canSend: Bool {
-        !isStreaming && !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        !isStreaming
+            && !isWaitingForServer
+            && !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     /// Completed messages plus the in-flight one, in a single list so SwiftUI
@@ -64,6 +69,7 @@ final class ChatViewModel {
     private var isNewThread: Bool
     private var assembler = ChatStreamAssembler()
     private var streamTask: Task<Void, Never>?
+    private var generationPollTask: Task<Void, Never>?
     private var publishTask: Task<Void, Never>?
     private var firstUserText: String?
     private var currentUserMessageID: String?
@@ -99,6 +105,13 @@ final class ChatViewModel {
 
         isLoading = messages.isEmpty
         defer { isLoading = false }
+
+        // A generation may still be running server-side from before this view
+        // existed (navigated away, app relaunched, SSE dropped). Ask the
+        // server and poll instead of assuming the chat has no answer.
+        if let chat = app.chat {
+            _ = await resumePendingGeneration(chat)
+        }
 
         guard !isNewThread, let chat = app.chat else { return }
 
@@ -146,6 +159,7 @@ final class ChatViewModel {
 
         guard !contentText.isEmpty,
               !isStreaming,
+              !isWaitingForServer,
               let client = app.client,
               let chat = app.chat else {
             return
@@ -295,8 +309,13 @@ final class ChatViewModel {
     /// Called when the scene becomes active. Polls for a background-completed
     /// answer, or quietly refreshes the thread when nothing was interrupted.
     func recover() async {
-        guard !isStreaming, !isNewThread, let chat = app.chat else { return }
+        guard !isStreaming, let chat = app.chat else { return }
 
+        if await resumePendingGeneration(chat) {
+            return
+        }
+
+        guard !isNewThread else { return }
         if needsRecovery {
             await pollForRecovery(chat)
         } else {
@@ -646,8 +665,93 @@ final class ChatViewModel {
         if let apiError = error as? APIError, apiError == .streamLost {
             needsRecovery = true
             errorMessage = "Connection lost — the server may finish this response in the background."
+            if let chat = app.chat {
+                Task { [weak self] in
+                    _ = await self?.resumePendingGeneration(chat)
+                }
+            }
         } else {
             errorMessage = errorText(error)
+        }
+    }
+
+    /// Ask the server whether a generation is still running for this thread.
+    /// If it is, show the waiting placeholder and poll until it finishes.
+    @discardableResult
+    private func resumePendingGeneration(_ chat: ChatService) async -> Bool {
+        guard !isStreaming, generationPollTask == nil else { return false }
+
+        do {
+            let status = try await chat.generationStatus(threadID: thread.id)
+            guard status.pending != nil else { return false }
+            isWaitingForServer = true
+            needsRecovery = false
+            errorMessage = nil
+            startGenerationPolling(chat)
+            return true
+        } catch {
+            return false
+        }
+    }
+
+    private func startGenerationPolling(_ chat: ChatService) {
+        generationPollTask?.cancel()
+        generationPollTask = Task { @MainActor [weak self] in
+            let deadline = Date().addingTimeInterval(900)
+            while !Task.isCancelled, Date() < deadline {
+                try? await Task.sleep(nanoseconds: 2_000_000_000)
+                guard let self, !Task.isCancelled else { return }
+
+                // Merge whatever the server already has. The client's own copy
+                // often lands before the server's persistence grace expires.
+                do {
+                    let response = try await chat.getThread(self.thread.id)
+                    let merged = self.mergeServerMessages(response.messages)
+                    self.allMessages = merged
+                    self.rebuildVisiblePath()
+                    self.title = response.thread.title
+                    await self.app.cache?.saveThread(response.thread, messages: self.allMessages)
+
+                    if merged.last?.role == .assistant,
+                       !(merged.last?.visibleText.isEmpty ?? true) {
+                        self.isWaitingForServer = false
+                        self.needsRecovery = false
+                        self.errorMessage = nil
+                        self.generationPollTask = nil
+                        return
+                    }
+                } catch APIError.cancelled {
+                    return
+                } catch {
+                    // 404 while a local-only thread has no server row yet, or a
+                    // transient failure: keep polling.
+                }
+
+                do {
+                    let status = try await chat.generationStatus(threadID: self.thread.id)
+                    if status.pending == nil {
+                        self.isWaitingForServer = false
+                        self.needsRecovery = false
+                        self.generationPollTask = nil
+                        self.errorMessage = "The server finished without an answer. Try regenerating."
+                        return
+                    }
+                } catch APIError.cancelled {
+                    return
+                } catch let error as APIError {
+                    if case .http(let status, _) = error, status == 404 {
+                        break
+                    }
+                } catch {
+                    // Transient; keep polling while the server works.
+                }
+            }
+
+            guard let self else { return }
+            self.isWaitingForServer = false
+            self.needsRecovery = false
+            self.generationPollTask = nil
+            self.errorMessage = "The server did not finish this response. Pull to refresh or regenerate."
         }
     }
 
@@ -703,56 +807,81 @@ final class ChatViewModel {
         for message in allMessages {
             localByID[message.id] = message
         }
-        let remoteIDs = Set(serverMessages.map(\.id))
+        let serverHasUser = serverMessages.contains { $0.role == .user }
 
-        var merged = serverMessages.map { remote in
-            var message = remote.normalized()
-            guard let local = localByID[message.id] else { return message }
-
-            if message.localImageName == nil {
-                message.localImageName = local.localImageName
-            }
-            if message.subtype == nil {
-                message.subtype = local.subtype
-            }
-            if message.reasoningContent == nil {
-                message.reasoningContent = local.reasoningContent
-            }
-
-            // Keep locally ordered reasoning/tool parts when the server copy
-            // carries the same visible text but stored reasoning separately.
-            let localHasReasoningParts: Bool = {
-                guard case .parts(let parts) = local.content else { return false }
-                return parts.contains { part in
-                    if case .reasoning = part { return true }
-                    return false
-                }
-            }()
-            if localHasReasoningParts,
-               local.visibleText == message.visibleText,
-               case .parts = local.content,
-               case .parts = message.content {
-                message.content = local.content
-            }
-
-            if case .parts(let localParts) = local.content, case .text(let remoteText) = message.content {
-                let localText = local.visibleText
-                if remoteText == localText || remoteText.isEmpty {
-                    message.content = local.content
-                } else if remoteText.count > localText.count {
-                    // The server's fallback persisted only text after a background
-                    // completion. Keep the local tool positions and put the longer
-                    // text where the first text segment was.
-                    message.content = Self.replacingText(in: localParts, with: remoteText)
+        // A chat that was never synced to the server (logging disabled) only
+        // has the fallback assistant there. The local cache is the full
+        // conversation, so insert the server answer into it instead of
+        // replacing the history with a one-message thread.
+        if !serverHasUser, !allMessages.isEmpty {
+            var merged = allMessages
+            for remote in serverMessages {
+                let message = remote.normalized()
+                if let index = merged.firstIndex(where: { $0.id == message.id }) {
+                    merged[index] = mergeRemote(message, with: merged[index])
+                } else if let parent = message.parentID,
+                          let parentIndex = merged.firstIndex(where: { $0.id == parent }) {
+                    merged.insert(message, at: parentIndex + 1)
                 } else {
-                    message.content = local.content
+                    merged.append(message)
                 }
             }
-            return message
+            return merged
         }
 
+        let remoteIDs = Set(serverMessages.map(\.id))
+        var merged = serverMessages.map { remote in
+            let message = remote.normalized()
+            guard let local = localByID[message.id] else { return message }
+            return mergeRemote(message, with: local)
+        }
         merged.append(contentsOf: allMessages.filter { !remoteIDs.contains($0.id) })
         return merged
+    }
+
+    private func mergeRemote(_ remote: ChatMessage, with local: ChatMessage) -> ChatMessage {
+        var message = remote
+
+        if message.localImageName == nil {
+            message.localImageName = local.localImageName
+        }
+        if message.subtype == nil {
+            message.subtype = local.subtype
+        }
+        if message.reasoningContent == nil {
+            message.reasoningContent = local.reasoningContent
+        }
+
+        // Keep locally ordered reasoning/tool parts when the server copy
+        // carries the same visible text but stored reasoning separately.
+        let localHasReasoningParts: Bool = {
+            guard case .parts(let parts) = local.content else { return false }
+            return parts.contains { part in
+                if case .reasoning = part { return true }
+                return false
+            }
+        }()
+        if localHasReasoningParts,
+           local.visibleText == message.visibleText,
+           case .parts = local.content,
+           case .parts = message.content {
+            message.content = local.content
+        }
+
+        if case .parts(let localParts) = local.content, case .text(let remoteText) = message.content {
+            let localText = local.visibleText
+            if remoteText == localText || remoteText.isEmpty {
+                message.content = local.content
+            } else if remoteText.count > localText.count {
+                // The server's fallback persisted only text after a background
+                // completion. Keep the local tool positions and put the longer
+                // text where the first text segment was.
+                message.content = Self.replacingText(in: localParts, with: remoteText)
+            } else {
+                message.content = local.content
+            }
+        }
+        return message
     }
 
     /// Replace every text segment with one authoritative text segment,

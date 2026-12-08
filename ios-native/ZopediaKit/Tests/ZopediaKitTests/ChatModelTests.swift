@@ -57,6 +57,26 @@ final class ChatModelTests: XCTestCase {
         XCTAssertEqual(response.messages[0].visibleText, "What is this?")
     }
 
+    func testGenerationStatusDecodesPendingGeneration() throws {
+        let json = #"""
+        {
+          "thread_id": "t1",
+          "pending": {
+            "assistant_message_id": "a1",
+            "parent_id": "u1",
+            "started_at": 1767225600.0
+          }
+        }
+        """#
+        let response = try JSONDecoder.zopedia.decode(
+            GenerationStatusResponse.self, from: Data(json.utf8)
+        )
+        XCTAssertEqual(response.threadID, "t1")
+        XCTAssertEqual(response.pending?.assistantMessageID, "a1")
+        XCTAssertEqual(response.pending?.parentID, "u1")
+        XCTAssertEqual(response.pending?.startedAt, 1767225600.0)
+    }
+
     func testStructuredContentIsParsedFromJSONString() throws {
         // The server stores list content with json.dumps.
         let parts = #"""

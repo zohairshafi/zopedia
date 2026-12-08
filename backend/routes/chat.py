@@ -51,6 +51,7 @@ from core.alpaca_trading import (
 )
 
 import core.database as db
+from chat_generation import register, unregister
 from prompts import (
     CHAT_RAG_SYSTEM_PROMPT,
     CHAT_WIKI_USAGE_PROMPT,
@@ -1324,6 +1325,10 @@ async def openai_chat_completions(request: Request):
                     )
                     persist_username = None
 
+            registered_msg_id = None
+            if session_id:
+                registered_msg_id = assistant_message_id or f"{session_id}-gen-{int(time.time())}"
+
             queue: asyncio.Queue = asyncio.Queue()  # unbounded
             client_gone = {"gone": False}
             consumer_done = asyncio.Event()
@@ -1429,7 +1434,16 @@ async def openai_chat_completions(request: Request):
 
                 await queue.put("data: [DONE]\n\n")
                 # Wait for the consumer to finish consuming or to disconnect.
-                await consumer_done.wait()
+                # If neither ever surfaces (half-open connection), time out and
+                # persist the fallback so the pending status cannot stick.
+                try:
+                    await asyncio.wait_for(consumer_done.wait(), timeout=30)
+                except asyncio.TimeoutError:
+                    client_gone["gone"] = True
+                    logger.info(
+                        "chat: consumer did not finish for %s; persisting fallback",
+                        session_id,
+                    )
 
                 if succeeded and persist_username and session_id:
                     # The client normally persists its own copy (with tool-call
@@ -1442,7 +1456,7 @@ async def openai_chat_completions(request: Request):
                     # here but the client got nothing. Instead, wait out the
                     # client's sync debounce and persist only if its copy never
                     # landed.  INSERT OR IGNORE makes a double write harmless.
-                    msg_id = assistant_message_id or f"{session_id}-gen-{int(time.time())}"
+                    msg_id = registered_msg_id or f"{session_id}-gen-{int(time.time())}"
                     needs_fallback = client_gone["gone"]
                     if not needs_fallback and assistant_message_id:
                         await asyncio.sleep(_PERSIST_GRACE_SECONDS)
@@ -1482,9 +1496,21 @@ async def openai_chat_completions(request: Request):
                                 session_id, exc,
                             )
 
+            if persist_username and session_id and registered_msg_id:
+                register(persist_username, session_id, registered_msg_id, parent_id)
+
             task = asyncio.create_task(_run_generation())
             _background_tasks.add(task)
             task.add_done_callback(_background_tasks.discard)
+            if persist_username and session_id and registered_msg_id:
+                # Keep the pending flag until the task has finished persisting
+                # the answer; the client polls this to know when to re-fetch.
+                task.add_done_callback(
+                    lambda _finished,
+                    user=persist_username,
+                    thread=session_id,
+                    message=registered_msg_id: unregister(user, thread, message)
+                )
 
             async def event_generator():
                 try:

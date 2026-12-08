@@ -15,6 +15,12 @@ public struct ChatService: Sendable {
         try await client.get("api/chat/threads/\(id)")
     }
 
+    /// Poll target while the server finishes a generation after the client
+    /// disconnected. Returns a pending marker until the answer is persisted.
+    public func generationStatus(threadID: String) async throws -> GenerationStatusResponse {
+        try await client.get("api/chat/generations/\(threadID)")
+    }
+
     public func saveThread(
         id: String,
         title: String?,

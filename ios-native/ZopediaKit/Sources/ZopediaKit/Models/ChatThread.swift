@@ -51,6 +51,28 @@ public struct ThreadDetailResponse: Decodable, Sendable {
     public let messages: [ChatMessage]
 }
 
+public struct PendingGeneration: Decodable, Sendable {
+    public let assistantMessageID: String?
+    public let parentID: String?
+    public let startedAt: Double?
+
+    enum CodingKeys: String, CodingKey {
+        case assistantMessageID = "assistant_message_id"
+        case parentID = "parent_id"
+        case startedAt = "started_at"
+    }
+}
+
+public struct GenerationStatusResponse: Decodable, Sendable {
+    public let threadID: String
+    public let pending: PendingGeneration?
+
+    enum CodingKeys: String, CodingKey {
+        case threadID = "thread_id"
+        case pending
+    }
+}
+
 public struct AppendMessagesResponse: Decodable, Sendable {
     public let appended: Int
     public let insertedIDs: [String]

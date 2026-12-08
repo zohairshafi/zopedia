@@ -501,6 +501,18 @@ async def _chat_history_get_thread(thread_id: str, request: Request):
     return {"thread": thread, "messages": messages}
 
 
+@_chat_history_router.get("/chat/generations/{thread_id}")
+async def _chat_generation_status(thread_id: str, request: Request):
+    """Whether a server-side generation is still running for this thread."""
+    from chat_generation import pending_for
+
+    current_subject = await _require_valid_subject(request)
+    return {
+        "thread_id": thread_id,
+        "pending": pending_for(current_subject, thread_id),
+    }
+
+
 @_chat_history_router.post("/chat/threads")
 async def _chat_history_save_thread(body: _ChatHistoryThread, request: Request):
     from datetime import datetime, timezone
