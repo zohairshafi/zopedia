@@ -78,6 +78,7 @@ final class ChatViewModel {
     private var partialAppended = false
     private var isBackgroundSuspended = false
     private var didAttemptTitle = false
+    private var didScheduleTitle = false
     private var didSaveThread = false
     private var selectedBranches: [String: String] = [:]
     private var streamingParentID: String?
@@ -113,13 +114,16 @@ final class ChatViewModel {
             _ = await resumePendingGeneration(chat)
         }
 
-        guard !isNewThread, let chat = app.chat else { return }
+        guard !isNewThread, let chat = app.chat else {
+            generateTitleIfNeeded()
+            return
+        }
 
         do {
             let response = try await chat.getThread(thread.id)
             allMessages = mergeServerMessages(response.messages)
             rebuildVisiblePath()
-            title = response.thread.title
+            applyServerTitle(response.thread.title)
             await app.cache?.saveThread(response.thread, messages: allMessages)
             errorMessage = nil
         } catch let error as APIError {
@@ -134,6 +138,8 @@ final class ChatViewModel {
         } catch {
             errorMessage = error.localizedDescription
         }
+
+        generateTitleIfNeeded()
     }
 
     func send(
@@ -330,6 +336,14 @@ final class ChatViewModel {
         }
     }
 
+    /// Explicit refresh for the open chat (3-dot menu). Picks up a server
+    /// generation that is still running or an answer that landed meanwhile.
+    func reloadFromServer() async {
+        guard !isStreaming, let chat = app.chat else { return }
+        if await resumePendingGeneration(chat) { return }
+        await refreshQuietly(chat)
+    }
+
     func answerQuestion(sessionID: String, toolCallID: String, answer: String) async {
         guard let chat = app.chat else { return }
         do {
@@ -506,13 +520,6 @@ final class ChatViewModel {
             } catch {
                 errorMessage = "Answer received, but it could not be saved: \(errorText(error))"
             }
-        }
-
-        if title == "New Chat",
-           !savesHistory,
-           let userText = firstUserText,
-           !userText.isEmpty {
-            title = TitleSanitizer.fallback(from: userText)
         }
 
         let updated = snapshot(messageCount: allMessages.count)
@@ -716,15 +723,21 @@ final class ChatViewModel {
                     let merged = self.mergeServerMessages(response.messages)
                     self.allMessages = merged
                     self.rebuildVisiblePath()
-                    self.title = response.thread.title
+                    self.applyServerTitle(response.thread.title)
                     await self.app.cache?.saveThread(response.thread, messages: self.allMessages)
 
-                    if merged.last?.role == .assistant,
-                       !(merged.last?.visibleText.isEmpty ?? true) {
+                    if let answer = merged.last,
+                       answer.role == .assistant,
+                       !answer.visibleText.isEmpty {
                         self.isWaitingForServer = false
                         self.needsRecovery = false
                         self.errorMessage = nil
                         self.generationPollTask = nil
+                        if self.title == "New Chat" {
+                            await self.maybeGenerateTitle(
+                                assistantText: answer.visibleText
+                            )
+                        }
                         return
                     }
                 } catch APIError.cancelled {
@@ -776,12 +789,17 @@ final class ChatViewModel {
 
                 allMessages = merged
                 rebuildVisiblePath()
-                title = response.thread.title
+                applyServerTitle(response.thread.title)
                 await app.cache?.saveThread(response.thread, messages: allMessages)
 
                 if recovered {
                     needsRecovery = false
                     errorMessage = nil
+                    if title == "New Chat",
+                       let answer = merged.last(where: { $0.role == .assistant }),
+                       !answer.visibleText.isEmpty {
+                        await maybeGenerateTitle(assistantText: answer.visibleText)
+                    }
                     return
                 }
             } catch APIError.cancelled {
@@ -800,7 +818,7 @@ final class ChatViewModel {
             let response = try await chat.getThread(thread.id)
             allMessages = mergeServerMessages(response.messages)
             rebuildVisiblePath()
-            title = response.thread.title
+            applyServerTitle(response.thread.title)
             await app.cache?.saveThread(response.thread, messages: allMessages)
         } catch {
             // Offline or transient failure: keep the cached view.
@@ -997,13 +1015,29 @@ final class ChatViewModel {
         messages = path
     }
 
+    /// Generate a title for a chat that was completed while this view was not
+    /// open (server fallback, app relaunch, navigation away).
+    private func generateTitleIfNeeded() {
+        guard !didScheduleTitle,
+              !didAttemptTitle,
+              title == "New Chat",
+              let answer = allMessages.last(where: { $0.role == .assistant }),
+              !answer.visibleText.isEmpty else { return }
+
+        didScheduleTitle = true
+        Task { [weak self] in
+            await self?.maybeGenerateTitle(assistantText: answer.visibleText)
+        }
+    }
+
     private func maybeGenerateTitle(assistantText: String) async {
+        let userText = firstUserText
+            ?? allMessages.first(where: { $0.role == .user })?.visibleText
         guard !didAttemptTitle,
               title == "New Chat",
               let chat = app.chat,
-              let userText = firstUserText,
-              !userText.isEmpty,
-              savesHistory else { return }
+              let userText,
+              !userText.isEmpty else { return }
 
         didAttemptTitle = true
         let fallback = TitleSanitizer.fallback(from: userText)
@@ -1015,7 +1049,10 @@ final class ChatViewModel {
             )
             let cleaned = TitleSanitizer.clean(raw, fallback: fallback)
             title = cleaned
-            try await chat.renameThread(id: thread.id, title: cleaned)
+            if savesHistory {
+                // Only synced threads exist on the server to rename.
+                try? await chat.renameThread(id: thread.id, title: cleaned)
+            }
             await app.cache?.updateTitle(threadID: thread.id, title: cleaned)
             onThreadUpdated?(snapshot(messageCount: allMessages.count))
         } catch {
@@ -1023,8 +1060,15 @@ final class ChatViewModel {
                 "title generation failed: \(error.localizedDescription, privacy: .public)"
             )
             title = fallback
+            await app.cache?.updateTitle(threadID: thread.id, title: fallback)
             onThreadUpdated?(snapshot(messageCount: allMessages.count))
         }
+    }
+
+    /// Keep a locally generated title when the server's fallback thread has none.
+    private func applyServerTitle(_ serverTitle: String) {
+        guard !serverTitle.isEmpty, serverTitle != "New Chat" else { return }
+        title = serverTitle
     }
 
     private func snapshot(messageCount: Int) -> ChatThread {

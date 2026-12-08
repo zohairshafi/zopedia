@@ -100,7 +100,7 @@ private struct ChatTabView: View {
             isNew: store.isNewActive,
             onThreadUpdated: store.applyUpdate
         )
-        .id(store.activeThread.id)
+        .id("\(store.activeThread.id)-\(store.refreshTick)")
     }
 }
 
@@ -125,7 +125,7 @@ private struct ChatDrawerContainer: View {
                         isNew: store.isNewActive,
                         onThreadUpdated: store.applyUpdate
                     )
-                    .id(store.activeThread.id)
+                    .id("\(store.activeThread.id)-\(store.refreshTick)")
                     .toolbar {
                         ToolbarItem(placement: .topBarLeading) {
                             Button(action: openDrawer) {

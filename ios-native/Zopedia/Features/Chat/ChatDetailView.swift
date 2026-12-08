@@ -105,6 +105,13 @@ struct ChatDetailView: View {
                                 || model.messages.count < 3
                         )
 
+                        Button {
+                            Task { await model.reloadFromServer() }
+                        } label: {
+                            Label("Refresh", systemImage: "arrow.clockwise")
+                        }
+                        .disabled(model.isStreaming || model.isWaitingForServer)
+
                         Divider()
                     }
 

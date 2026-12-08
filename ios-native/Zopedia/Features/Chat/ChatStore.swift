@@ -11,6 +11,9 @@ final class ChatStore {
     private(set) var errorMessage: String?
     private(set) var activeThread: ChatThread
     private(set) var isNewActive = true
+    /// Bumped whenever a thread is opened so reselecting the current chat
+    /// rebuilds its view and refetches from the server.
+    private(set) var refreshTick = 0
 
     private let app: AppEnvironment
     private var newThreadID: String?
@@ -47,7 +50,22 @@ final class ChatStore {
                     }
                 }
             }
-            threads = (remote + localOnly).sorted { $0.updatedAt > $1.updatedAt }
+            var cachedByID: [String: ChatThread] = [:]
+            for thread in cached {
+                cachedByID[thread.id] = thread
+            }
+            // The server's fallback thread can have no title; keep the title
+            // generated on this device when remote says "New Chat".
+            let combined = (remote + localOnly).map { thread -> ChatThread in
+                var thread = thread
+                if thread.title == "New Chat",
+                   let cachedTitle = cachedByID[thread.id]?.title,
+                   cachedTitle != "New Chat" {
+                    thread.title = cachedTitle
+                }
+                return thread
+            }
+            threads = combined.sorted { $0.updatedAt > $1.updatedAt }
             if let fresh = threads.first(where: { $0.id == activeThread.id }) {
                 activeThread = fresh
             }
@@ -71,6 +89,7 @@ final class ChatStore {
     func open(_ thread: ChatThread) {
         activeThread = thread
         isNewActive = thread.id == newThreadID
+        refreshTick += 1
     }
 
     func applyUpdate(_ updated: ChatThread) {
